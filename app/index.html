@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AD371 | Asynchronous Jobs</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, Segoe UI, Arial, sans-serif; background: #101827; color: #e7eef9; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 32px 16px; }
+    main { max-width: 820px; margin: auto; }
+    h1 { margin: 0 0 10px; font-size: clamp(1.65rem,4vw,2.7rem); }
+    p { line-height: 1.6; color: #a6b6ce; }
+    .box { background: #1a2639; border: 1px solid #35435a; padding: 24px; border-radius: 14px; margin-top: 22px; }
+    label { display: block; font-weight: 650; margin-bottom: 8px; }
+    input, select, button { font: inherit; padding: 12px; border-radius: 8px; }
+    input, select { background: #0e1727; color: #eff6ff; border: 1px solid #5a6880; width: 100%; margin-bottom: 18px; }
+    button { background: #59dcc7; border: 0; font-weight: 700; cursor: pointer; color: #0b2425; }
+    button:disabled { opacity: .55; cursor: progress; }
+    .job { padding: 15px 0; border-bottom: 1px solid #35435a; overflow-wrap: anywhere; }
+    .job:last-child { border-bottom: 0; }
+    .state { font-weight: 750; color: #6fe5d1; text-transform: uppercase; font-size: .8rem; letter-spacing: .08em; }
+    .failed { color: #ff9f9f; }
+    code { background: #263348; color: #f5f8fd; padding: 2px 5px; border-radius: 3px; }
+    .small { font-size: .82rem; }
+    @media(max-width: 440px) { .box { padding: 16px; } body { padding: 16px 10px; } }
+  </style>
+</head>
+<body><main>
+  <p class="small">AD371 · WEEK 06 · DISTRIBUTED SYSTEMS</p>
+  <h1>Asynchronous job processing</h1>
+  <p>One REST API accepts your job immediately. RabbitMQ buffers messages while a separate worker processes them. Redis stores job status for polling.</p>
+  <div class="box">
+    <form id="create">
+      <label for="task">Job description</label>
+      <input id="task" name="task" maxlength="120" required value="Generate weekly report">
+      <label for="failure">Simulated failure (optional)</label>
+      <select id="failure" name="failure">
+        <option value="none">None — normal completion</option>
+        <option value="once">Fail once — then retry successfully</option>
+        <option value="always">Fail on every attempt — dead-letter</option>
+      </select>
+      <button id="submit" type="submit">Submit job</button>
+    </form>
+    <p id="message" aria-live="polite" class="small"></p>
+  </div>
+  <div class="box">
+    <h2>Live job status</h2>
+    <p class="small">Polling each job every second. Open Network in DevTools to see HTTP 202 and GET requests.</p>
+    <div id="jobs" aria-live="polite"><p>No jobs submitted yet.</p></div>
+  </div>
+  <p class="small">RabbitMQ Management: <code>http://localhost:15672</code> (demo / demo-pass). Keep this dashboard on <code>localhost:8082</code>.</p>
+</main>
+<script>
+  const jobs = new Map();
+  const form = document.getElementById('create');
+  const message = document.getElementById('message');
+  const submit = document.getElementById('submit');
+  const jobsRoot = document.getElementById('jobs');
+  function draw() {
+    jobsRoot.replaceChildren();
+    if (!jobs.size) { const p=document.createElement('p'); p.textContent='No jobs submitted yet.'; jobsRoot.append(p); return; }
+    [...jobs.values()].reverse().forEach(j => {
+      const box=document.createElement('div'); box.className='job';
+      const title=document.createElement('strong'); title.textContent=j.task;
+      const state=document.createElement('p'); state.className='state'+(j.status==='failed'?' failed':'');
+      state.textContent=j.status+' · attempts: '+j.attempts;
+      const small=document.createElement('div'); small.className='small';
+      small.textContent='Job: '+j.id+(j.result?' · '+j.result:'')+(j.error?' · '+j.error:'');
+      box.append(title,state,small); jobsRoot.append(box);
+    });
+  }
+  form.addEventListener('submit', async e => {
+    e.preventDefault(); submit.disabled=true; message.textContent='Submitting...';
+    try {
+      const t0=performance.now();
+      const response=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({task:document.getElementById('task').value,failure_mode:document.getElementById('failure').value})});
+      if (!response.ok) throw new Error('HTTP '+response.status);
+      const data=await response.json();
+      jobs.set(data.id,{...data,task:document.getElementById('task').value,attempts:0,result:null,error:null});
+      message.textContent='Accepted: HTTP 202 · '+Math.round(performance.now()-t0)+' ms';
+      draw();
+    } catch(err) { message.textContent='Submission failed: '+err.message; }
+    finally { submit.disabled=false; }
+  });
+  setInterval(async()=>{
+    await Promise.all([...jobs.entries()].filter(([,j])=> !['completed','failed','enqueue_failed'].includes(j.status))
+      .map(async ([id]) => { try {const res=await fetch('/api/jobs/'+id);if(res.ok)jobs.set(id,await res.json());}catch(e){} }));
+    if(jobs.size)draw();
+  },1000);
+</script>
+</body></html>
